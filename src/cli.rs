@@ -572,6 +572,18 @@ pub enum MailCommand {
         folder: String,
         #[arg(long, default_value_t = 20, value_name = "ЧИСЛО")]
         limit: usize,
+        /// Внутренняя дата поступления IMAP, включительно (YYYY-MM-DD).
+        #[arg(long)]
+        since: Option<String>,
+        /// Только UID больше указанного.
+        #[arg(long)]
+        after_uid: Option<u64>,
+        /// Только UID меньше указанного (курсор следующей страницы).
+        #[arg(long)]
+        before_uid: Option<u64>,
+        /// Ожидаемое значение UIDVALIDITY папки.
+        #[arg(long)]
+        expected_uidvalidity: Option<u64>,
     },
     /// Найти письма по тексту. По умолчанию поиск идет в INBOX.
     Search {

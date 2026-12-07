@@ -69,9 +69,10 @@ use crate::{
     },
     mail::{
         MailAttachmentExportRequest, MailAttachmentSelector, MailInviteInspectRequest,
-        MailPdfTextReadRequest, export_mail_attachment, inspect_mail_invite, list_mail_folders,
-        list_mail_messages, load_mail_attachments, read_mail_message, read_mail_pdf_text,
-        review_mail_submission, search_mail_messages, send_mail_message_with_sent_copy,
+        MailListFilter, MailPdfTextReadRequest, export_mail_attachment, inspect_mail_invite,
+        list_mail_folders, list_mail_page, load_mail_attachments, read_mail_message,
+        read_mail_pdf_text, review_mail_submission, search_mail_messages,
+        send_mail_message_with_sent_copy,
     },
 };
 use chrono::{DateTime, Utc};
@@ -1358,13 +1359,17 @@ fn tool_definitions(ui_enabled: bool, roots_enabled: bool) -> Result<Vec<Value>>
         ),
         tool(
             "yacli.mail.list",
-            "List messages from a folder.",
+            "List messages newest first, optionally by IMAP internal date or exclusive UID bounds. Use next_before_uid until has_more=false; retain uidvalidity.",
             json!({
                 "type": "object",
                 "properties": {
                     "account": { "type": "string" },
                     "folder": { "type": "string" },
-                    "limit": { "type": "integer", "minimum": 1 }
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+                    "since": { "type": "string", "description": "Inclusive IMAP internal date, YYYY-MM-DD" },
+                    "after_uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+                    "before_uid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
+                    "expected_uidvalidity": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
                 },
                 "additionalProperties": false
             }),
@@ -1990,6 +1995,7 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
                     arguments.get("account").and_then(Value::as_str),
                     optional_string(&arguments, "folder").unwrap_or("INBOX"),
                     optional_usize(&arguments, "limit").unwrap_or(20),
+                    parse_mail_list_filter(&arguments)?,
                 )?,
                 "yacli.mail.search" => mail_search(
                     arguments.get("account").and_then(Value::as_str),
@@ -2775,13 +2781,54 @@ fn mail_folders(account: Option<&str>) -> Result<Value> {
     }))
 }
 
-fn mail_list(account: Option<&str>, folder: &str, limit: usize) -> Result<Value> {
+fn parse_mail_list_filter(arguments: &Value) -> Result<MailListFilter<'_>> {
+    let optional_uid = |key: &str| -> Result<Option<u64>> {
+        arguments
+            .get(key)
+            .map(|v| {
+                v.as_u64().ok_or_else(|| {
+                    YacliError::Validation(format!("{key} must be an unsigned integer"))
+                })
+            })
+            .transpose()
+    };
+    let since = arguments
+        .get("since")
+        .map(|v| {
+            v.as_str()
+                .ok_or_else(|| YacliError::Validation("since must be a date string".to_string()))
+        })
+        .transpose()?;
+    Ok(MailListFilter {
+        since,
+        after_uid: optional_uid("after_uid")?,
+        before_uid: optional_uid("before_uid")?,
+        expected_uidvalidity: optional_uid("expected_uidvalidity")?,
+    })
+}
+
+fn mail_list(
+    account: Option<&str>,
+    folder: &str,
+    limit: usize,
+    filter: MailListFilter<'_>,
+) -> Result<Value> {
     let (resolved_account, auth, context) = resolve_mail_private_context(account)?;
-    let messages = list_mail_messages(&context.imap_host, context.imap_port, auth, folder, limit)?;
+    let page = list_mail_page(
+        &context.imap_host,
+        context.imap_port,
+        auth,
+        folder,
+        limit,
+        filter,
+    )?;
     Ok(json!({
         "account": resolved_account,
         "folder": folder,
-        "items": messages,
+        "items": page.items,
+        "uidvalidity": page.uidvalidity,
+        "has_more": page.has_more,
+        "next_before_uid": page.next_before_uid,
     }))
 }
 

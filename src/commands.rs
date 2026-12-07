@@ -46,11 +46,11 @@ use crate::home::home_payload;
 use crate::mail::{
     ExportedMailAttachment, ForwardedMail, InspectedMailInvite, MailAttachmentExportRequest,
     MailAttachmentSelector, MailAttachmentSummary, MailFolder, MailForwardRequest,
-    MailInviteInspectRequest, MailMessage, MailMessageSummary, MailReplyRequest, MailSendRequest,
-    MailSendReview, RepliedMail, SentMail, export_mail_attachment, forward_mail_message,
-    inspect_mail_invite, list_mail_folders, list_mail_messages, load_mail_attachments,
-    read_mail_message, reply_to_mail_message, review_mail_submission, search_mail_messages,
-    send_mail_message_with_sent_copy,
+    MailInviteInspectRequest, MailListFilter, MailMessage, MailMessageSummary, MailReplyRequest,
+    MailSendRequest, MailSendReview, RepliedMail, SentMail, export_mail_attachment,
+    forward_mail_message, inspect_mail_invite, list_mail_folders, list_mail_page,
+    load_mail_attachments, read_mail_message, reply_to_mail_message, review_mail_submission,
+    search_mail_messages, send_mail_message_with_sent_copy,
 };
 use crate::mail_invite_flow::{
     MailInviteCreateEventPartialFailure, invite_create_event_command,
@@ -2495,11 +2495,27 @@ fn execute_mail(format: OutputFormat, action: MailCommand) -> Result<RenderedOut
             account,
             folder,
             limit,
+            since,
+            after_uid,
+            before_uid,
+            expected_uidvalidity,
         } => {
             let (resolved_account, auth, context) =
                 resolve_mail_private_context(account.as_deref())?;
-            let messages =
-                list_mail_messages(&context.imap_host, context.imap_port, auth, &folder, limit)?;
+            let page = list_mail_page(
+                &context.imap_host,
+                context.imap_port,
+                auth,
+                &folder,
+                limit,
+                MailListFilter {
+                    since: since.as_deref(),
+                    after_uid,
+                    before_uid,
+                    expected_uidvalidity,
+                },
+            )?;
+            let messages = &page.items;
 
             ok_output(
                 format,
@@ -2509,9 +2525,12 @@ fn execute_mail(format: OutputFormat, action: MailCommand) -> Result<RenderedOut
                     "email": context.email,
                     "folder": folder,
                     "limit": limit,
+                    "uidvalidity": page.uidvalidity,
+                    "has_more": page.has_more,
+                    "next_before_uid": page.next_before_uid,
                     "messages": messages.iter().map(mail_summary_json).collect::<Vec<_>>(),
                 }),
-                render_mail_list_table(&resolved_account, &folder, &messages),
+                render_mail_list_table(&resolved_account, &folder, messages),
             )
         }
         MailCommand::Search {

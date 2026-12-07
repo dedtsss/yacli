@@ -470,6 +470,80 @@ pub fn list_mail_folders(
     Ok(folders)
 }
 
+/// Параметры устойчивого обхода папки; границы UID исключающие.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MailListFilter<'a> {
+    pub since: Option<&'a str>,
+    pub after_uid: Option<u64>,
+    pub before_uid: Option<u64>,
+    pub expected_uidvalidity: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MailListPage {
+    pub items: Vec<MailMessageSummary>,
+    pub uidvalidity: u64,
+    pub has_more: bool,
+    pub next_before_uid: Option<u64>,
+}
+
+fn mail_list_search_criteria(filter: MailListFilter<'_>) -> Result<Option<String>> {
+    let max = u64::from(u32::MAX);
+    if filter.after_uid.is_some_and(|v| v > max)
+        || filter.before_uid.is_some_and(|v| v == 0 || v > max)
+        || filter
+            .expected_uidvalidity
+            .is_some_and(|v| v == 0 || v > max)
+    {
+        return Err(YacliError::Validation(
+            "invalid IMAP UID or UIDVALIDITY".to_string(),
+        ));
+    }
+    let since = filter
+        .since
+        .map(|s| {
+            if s.len() != 10 || !s.is_ascii() || s.starts_with("0000") {
+                return Err(YacliError::Validation(
+                    "since must be YYYY-MM-DD".to_string(),
+                ));
+            }
+            chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d")
+                .map(|date| date.format("%d-%b-%Y").to_string())
+                .map_err(|_| YacliError::Validation("since must be YYYY-MM-DD".to_string()))
+        })
+        .transpose()?;
+    let low = filter.after_uid.unwrap_or(0) + 1;
+    let high = filter.before_uid.map(|v| v - 1).unwrap_or(max);
+    if low > high {
+        return Ok(None);
+    }
+    let mut criteria = if filter.after_uid.is_some() || filter.before_uid.is_some() {
+        format!("UID {low}:{high}")
+    } else {
+        "ALL".to_string()
+    };
+    if let Some(since) = since {
+        criteria.push_str(&format!(" SINCE {since}"));
+    }
+    Ok(Some(criteria))
+}
+
+fn mail_list_select_page(
+    mut uids: Vec<u64>,
+    filter: MailListFilter<'_>,
+    limit: usize,
+) -> (Vec<u64>, bool, Option<u64>) {
+    uids.retain(|uid| {
+        *uid > filter.after_uid.unwrap_or(0) && filter.before_uid.is_none_or(|before| *uid < before)
+    });
+    uids.sort_unstable_by(|a, b| b.cmp(a));
+    uids.dedup();
+    let has_more = uids.len() > limit;
+    uids.truncate(limit);
+    let next = if has_more { uids.last().copied() } else { None };
+    (uids, has_more, next)
+}
+
 pub fn list_mail_messages(
     imap_host: &str,
     imap_port: u16,
@@ -477,22 +551,60 @@ pub fn list_mail_messages(
     mailbox_name: &str,
     limit: usize,
 ) -> Result<Vec<MailMessageSummary>> {
+    Ok(list_mail_page(
+        imap_host,
+        imap_port,
+        auth,
+        mailbox_name,
+        limit,
+        MailListFilter::default(),
+    )?
+    .items)
+}
+
+pub fn list_mail_page(
+    imap_host: &str,
+    imap_port: u16,
+    auth: MailSessionAuth,
+    mailbox_name: &str,
+    limit: usize,
+    filter: MailListFilter<'_>,
+) -> Result<MailListPage> {
     validate_mail_summary_limit("mail list", limit)?;
-
+    let criteria = mail_list_search_criteria(filter)?;
     let mut session = open_authenticated_session(imap_host, imap_port, auth)?;
-
     let encoded_mailbox = encode_modified_utf7(mailbox_name);
-    session.select_mailbox(&encoded_mailbox)?;
-    let uids = session.search_all_uids()?;
-    if uids.is_empty() {
-        let _ = session.logout();
-        return Ok(Vec::new());
+    let uidvalidity = session.examine_mailbox_uidvalidity(&encoded_mailbox)?;
+    if filter
+        .expected_uidvalidity
+        .is_some_and(|expected| expected != uidvalidity)
+    {
+        return Err(YacliError::Validation(
+            "UIDVALIDITY changed; reset mailbox checkpoint".to_string(),
+        ));
     }
-
-    let selected_uids = uids.into_iter().rev().take(limit).collect::<Vec<_>>();
-    let messages = session.fetch_message_summaries(&selected_uids)?;
+    let uids = match criteria {
+        Some(criteria) => session.search_uids_by_criteria(&criteria)?,
+        None => Vec::new(),
+    };
+    let (selected, has_more, next_before_uid) = mail_list_select_page(uids, filter, limit);
+    let items = if selected.is_empty() {
+        Vec::new()
+    } else {
+        session.fetch_message_summaries(&selected)?
+    };
+    if items.iter().map(|message| message.uid).collect::<Vec<_>>() != selected {
+        return Err(YacliError::Api(
+            "mailbox changed during UID FETCH; retry page".to_string(),
+        ));
+    }
     let _ = session.logout();
-    Ok(messages)
+    Ok(MailListPage {
+        items,
+        uidvalidity,
+        has_more,
+        next_before_uid,
+    })
 }
 
 pub fn search_mail_messages(
@@ -1204,14 +1316,40 @@ impl<S: Read + Write> ImapSession<S> {
         parse_tagged_status(&tag, &tagged, "IMAP APPEND", TaggedErrorKind::Api)
     }
 
-    fn search_all_uids(&mut self) -> Result<Vec<u64>> {
-        let (lines, tagged) = self.run_command("UID SEARCH ALL")?;
+    fn examine_mailbox_uidvalidity(&mut self, mailbox_name: &str) -> Result<u64> {
+        let quoted = quote_imap_string(mailbox_name);
+        let (lines, tagged) = self.run_command(&format!("EXAMINE {quoted}"))?;
+        parse_tagged_status(
+            &self.current_tag(),
+            &tagged,
+            "IMAP EXAMINE",
+            TaggedErrorKind::Api,
+        )?;
+        lines
+            .iter()
+            .chain(std::iter::once(&tagged))
+            .find_map(|line| {
+                let upper = line.to_ascii_uppercase();
+                let (_, tail) = upper.split_once("[UIDVALIDITY ")?;
+                tail.split_once(']')?.0.parse::<u64>().ok()
+            })
+            .filter(|v| *v > 0 && *v <= u64::from(u32::MAX))
+            .ok_or_else(|| YacliError::Api("IMAP EXAMINE missing UIDVALIDITY".to_string()))
+    }
+
+    fn search_uids_by_criteria(&mut self, criteria: &str) -> Result<Vec<u64>> {
+        let (lines, tagged) = self.run_command(&format!("UID SEARCH {criteria}"))?;
         parse_tagged_status(
             &self.current_tag(),
             &tagged,
             "IMAP UID SEARCH",
             TaggedErrorKind::Api,
         )?;
+        if !lines.iter().any(|line| line.starts_with("* SEARCH")) {
+            return Err(YacliError::Api(
+                "IMAP UID SEARCH missing response".to_string(),
+            ));
+        }
         parse_search_uids(&lines)
     }
 
@@ -3437,6 +3575,43 @@ mod tests {
     }
 
     #[test]
+    fn mail_list_pagination_imap_uses_examine_and_search_bounds() {
+        let fake = FakeStream::new(
+            "* 300 EXISTS\r\n* OK [UIDVALIDITY 42] UIDs valid\r\nA0001 OK [READ-ONLY] selected\r\n* SEARCH 11 12 19\r\nA0002 OK search completed\r\n",
+        );
+        let observer = fake.clone();
+        let mut session = ImapSession::from_stream(fake);
+        assert_eq!(session.examine_mailbox_uidvalidity("INBOX").unwrap(), 42);
+        assert_eq!(
+            session
+                .search_uids_by_criteria("UID 11:19 SINCE 01-Dec-2026")
+                .unwrap(),
+            vec![11, 12, 19]
+        );
+        assert_eq!(
+            observer.written(),
+            "A0001 EXAMINE \"INBOX\"\r\nA0002 UID SEARCH UID 11:19 SINCE 01-Dec-2026\r\n"
+        );
+    }
+
+    #[test]
+    fn mail_list_pagination_imap_distinguishes_empty_search_from_missing_response() {
+        let mut session =
+            ImapSession::from_stream(FakeStream::new("* SEARCH\r\nA0001 OK search completed\r\n"));
+        assert!(
+            session
+                .search_uids_by_criteria("UID 11:19")
+                .unwrap()
+                .is_empty()
+        );
+        let mut session =
+            ImapSession::from_stream(FakeStream::new("A0001 OK search completed\r\n"));
+        assert!(session.search_uids_by_criteria("UID 11:19").is_err());
+        let mut session = ImapSession::from_stream(FakeStream::new("A0001 OK selected\r\n"));
+        assert!(session.examine_mailbox_uidvalidity("INBOX").is_err());
+    }
+
+    #[test]
     fn imap_append_sends_rfc822_literal_once_to_utf7_sent_mailbox() {
         let fake = FakeStream::new("+ continue\r\nA0001 OK appended\r\n");
         let observer = fake.clone();
@@ -4422,5 +4597,98 @@ mod tests {
                 .to_string()
                 .contains("скан / текст не извлечён, требуется распознавание")
         );
+    }
+}
+
+#[cfg(test)]
+mod mail_list_pagination_tests {
+    use super::*;
+
+    #[test]
+    fn cursor_covers_all_without_duplicates_even_when_new_mail_arrives() {
+        let uids = (1..=250).collect::<Vec<_>>();
+        let filter = MailListFilter {
+            after_uid: Some(10),
+            ..Default::default()
+        };
+        let (first, more, next) = mail_list_select_page(uids.clone(), filter, 100);
+        assert!(more);
+        assert_eq!(next, Some(151));
+        let mut updated = uids.clone();
+        updated.extend([251, 252, 150]);
+        let (second, more, next) = mail_list_select_page(
+            updated.clone(),
+            MailListFilter {
+                before_uid: next,
+                ..filter
+            },
+            100,
+        );
+        assert!(more);
+        assert_eq!(next, Some(51));
+        let (third, more, next) = mail_list_select_page(
+            updated,
+            MailListFilter {
+                before_uid: next,
+                ..filter
+            },
+            100,
+        );
+        assert!(!more);
+        assert_eq!(next, None);
+        assert_eq!(
+            first
+                .into_iter()
+                .chain(second)
+                .chain(third)
+                .collect::<Vec<_>>(),
+            (11..=250).rev().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn criteria_uses_numeric_bounds_and_validated_internal_date() {
+        let filter = MailListFilter {
+            since: Some("2026-12-01"),
+            after_uid: Some(10),
+            before_uid: Some(20),
+            expected_uidvalidity: None,
+        };
+        assert_eq!(
+            mail_list_search_criteria(filter).unwrap().as_deref(),
+            Some("UID 11:19 SINCE 01-Dec-2026")
+        );
+        assert!(
+            mail_list_search_criteria(MailListFilter {
+                since: Some("2026-12-01\r\nNOOP"),
+                ..filter
+            })
+            .is_err()
+        );
+        assert_eq!(
+            mail_list_search_criteria(MailListFilter {
+                after_uid: Some(u64::from(u32::MAX)),
+                before_uid: None,
+                ..filter
+            })
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            mail_list_search_criteria(MailListFilter {
+                after_uid: Some(19),
+                ..filter
+            })
+            .unwrap(),
+            None
+        );
+        assert!(
+            mail_list_search_criteria(MailListFilter {
+                before_uid: Some(0),
+                ..filter
+            })
+            .is_err()
+        );
+        assert!(validate_mail_summary_limit("mail list", 101).is_err());
     }
 }
