@@ -1367,9 +1367,9 @@ fn tool_definitions(ui_enabled: bool, roots_enabled: bool) -> Result<Vec<Value>>
                     "folder": { "type": "string" },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 100 },
                     "since": { "type": "string", "description": "Inclusive IMAP internal date, YYYY-MM-DD" },
-                    "after_uid": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
-                    "before_uid": { "type": "integer", "minimum": 1, "maximum": 4294967295 },
-                    "expected_uidvalidity": { "type": "integer", "minimum": 1, "maximum": 4294967295 }
+                    "after_uid": { "type": "integer", "minimum": 0, "maximum": 4294967295_u32 },
+                    "before_uid": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 },
+                    "expected_uidvalidity": { "type": "integer", "minimum": 1, "maximum": 4294967295_u32 }
                 },
                 "additionalProperties": false
             }),
