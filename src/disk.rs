@@ -1679,6 +1679,247 @@ struct UploadSourceMeta {
     sha256: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct RawPublicResource {
+    name: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(rename = "type")]
+    resource_type: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    public_url: Option<String>,
+    #[serde(default)]
+    public_key: Option<String>,
+    #[serde(default, rename = "file")]
+    download_url: Option<String>,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
+    #[serde(default)]
+    md5: Option<String>,
+    #[serde(default, rename = "_embedded")]
+    embedded: Option<RawPublicResourceChildren>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPublicResourceChildren {
+    #[serde(default)]
+    limit: Option<u64>,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    items: Vec<RawPublicResourceItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawPublicResourceItem {
+    name: String,
+    #[serde(default)]
+    path: Option<String>,
+    #[serde(rename = "type")]
+    resource_type: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    public_url: Option<String>,
+    #[serde(default)]
+    public_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskInfo {
+    total_space: u64,
+    used_space: u64,
+    #[serde(default)]
+    trash_size: u64,
+    #[serde(default)]
+    max_file_size: Option<u64>,
+    #[serde(default)]
+    paid_max_file_size: Option<u64>,
+    #[serde(default)]
+    user: Option<RawDiskUser>,
+    #[serde(default)]
+    is_paid: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskUser {
+    #[serde(default)]
+    login: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
+    #[serde(default)]
+    uid: Option<String>,
+    #[serde(default)]
+    country: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskResource {
+    name: String,
+    path: String,
+    #[serde(rename = "type")]
+    resource_type: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
+    #[serde(default)]
+    md5: Option<String>,
+    #[serde(default, rename = "revision")]
+    revision: Option<u64>,
+    #[serde(default)]
+    public_url: Option<String>,
+    #[serde(default)]
+    public_key: Option<String>,
+    #[serde(default, rename = "_embedded")]
+    embedded: Option<RawDiskResourceChildren>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskResourceChildren {
+    #[serde(default)]
+    limit: Option<u64>,
+    #[serde(default)]
+    offset: Option<u64>,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    items: Vec<RawDiskResourceItem>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawDiskResourceItem {
+    name: String,
+    path: String,
+    #[serde(rename = "type")]
+    resource_type: String,
+    #[serde(default)]
+    mime_type: Option<String>,
+    #[serde(default)]
+    size: Option<u64>,
+    #[serde(default)]
+    created: Option<String>,
+    #[serde(default)]
+    modified: Option<String>,
+    #[serde(default)]
+    md5: Option<String>,
+    #[serde(default, rename = "revision")]
+    revision: Option<u64>,
+    #[serde(default)]
+    public_url: Option<String>,
+    #[serde(default)]
+    public_key: Option<String>,
+}
+
+impl RawPublicResource {
+    fn into_public_resource(self) -> PublicResource {
+        PublicResource {
+            name: self.name,
+            path: self.path,
+            resource_type: self.resource_type,
+            mime_type: self.mime_type,
+            size: self.size,
+            public_url: self.public_url,
+            public_key: self.public_key,
+            download_url: self.download_url,
+            created: self.created,
+            modified: self.modified,
+            md5: self.md5,
+            children: self.embedded.map(|embedded| PublicResourceChildren {
+                limit: embedded.limit.unwrap_or(0),
+                offset: embedded.offset.unwrap_or(0),
+                total: embedded.total.unwrap_or(embedded.items.len() as u64),
+                items: embedded
+                    .items
+                    .into_iter()
+                    .map(|item| PublicResourceItem {
+                        name: item.name,
+                        path: item.path,
+                        resource_type: item.resource_type,
+                        mime_type: item.mime_type,
+                        size: item.size,
+                        public_url: item.public_url,
+                        public_key: item.public_key,
+                    })
+                    .collect(),
+            }),
+        }
+    }
+}
+
+impl RawDiskInfo {
+    fn into_disk_info(self) -> DiskInfo {
+        DiskInfo {
+            total_space: self.total_space,
+            used_space: self.used_space,
+            trash_size: self.trash_size,
+            max_file_size: self.max_file_size,
+            paid_max_file_size: self.paid_max_file_size,
+            user: self.user.map(|user| DiskUser {
+                login: user.login,
+                display_name: user.display_name,
+                uid: user.uid,
+                country: user.country,
+            }),
+            is_paid: self.is_paid,
+        }
+    }
+}
+
+impl RawDiskResource {
+    fn into_disk_resource(self) -> DiskResource {
+        DiskResource {
+            name: self.name,
+            path: self.path,
+            resource_type: self.resource_type,
+            mime_type: self.mime_type,
+            size: self.size,
+            created: self.created,
+            modified: self.modified,
+            md5: self.md5,
+            revision: self.revision,
+            public_url: self.public_url,
+            public_key: self.public_key,
+            children: self.embedded.map(|embedded| DiskResourceChildren {
+                limit: embedded.limit.unwrap_or(0),
+                offset: embedded.offset.unwrap_or(0),
+                total: embedded.total.unwrap_or(embedded.items.len() as u64),
+                items: embedded
+                    .items
+                    .into_iter()
+                    .map(|item| DiskResourceItem {
+                        name: item.name,
+                        path: item.path,
+                        resource_type: item.resource_type,
+                        mime_type: item.mime_type,
+                        size: item.size,
+                        created: item.created,
+                        modified: item.modified,
+                        md5: item.md5,
+                        revision: item.revision,
+                        public_url: item.public_url,
+                        public_key: item.public_key,
+                    })
+                    .collect(),
+            }),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
@@ -2055,246 +2296,5 @@ mod tests {
         assert!(!is_retryable_transfer_error(&YacliError::Api(
             "Yandex Disk upload target request failed with status 409".to_string()
         )));
-    }
-}
-
-#[derive(Debug, Deserialize)]
-struct RawPublicResource {
-    name: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(rename = "type")]
-    resource_type: String,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-    #[serde(default)]
-    public_url: Option<String>,
-    #[serde(default)]
-    public_key: Option<String>,
-    #[serde(default, rename = "file")]
-    download_url: Option<String>,
-    #[serde(default)]
-    created: Option<String>,
-    #[serde(default)]
-    modified: Option<String>,
-    #[serde(default)]
-    md5: Option<String>,
-    #[serde(default, rename = "_embedded")]
-    embedded: Option<RawPublicResourceChildren>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawPublicResourceChildren {
-    #[serde(default)]
-    limit: Option<u64>,
-    #[serde(default)]
-    offset: Option<u64>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    items: Vec<RawPublicResourceItem>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawPublicResourceItem {
-    name: String,
-    #[serde(default)]
-    path: Option<String>,
-    #[serde(rename = "type")]
-    resource_type: String,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-    #[serde(default)]
-    public_url: Option<String>,
-    #[serde(default)]
-    public_key: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawDiskInfo {
-    total_space: u64,
-    used_space: u64,
-    #[serde(default)]
-    trash_size: u64,
-    #[serde(default)]
-    max_file_size: Option<u64>,
-    #[serde(default)]
-    paid_max_file_size: Option<u64>,
-    #[serde(default)]
-    user: Option<RawDiskUser>,
-    #[serde(default)]
-    is_paid: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawDiskUser {
-    #[serde(default)]
-    login: Option<String>,
-    #[serde(default)]
-    display_name: Option<String>,
-    #[serde(default)]
-    uid: Option<String>,
-    #[serde(default)]
-    country: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawDiskResource {
-    name: String,
-    path: String,
-    #[serde(rename = "type")]
-    resource_type: String,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-    #[serde(default)]
-    created: Option<String>,
-    #[serde(default)]
-    modified: Option<String>,
-    #[serde(default)]
-    md5: Option<String>,
-    #[serde(default, rename = "revision")]
-    revision: Option<u64>,
-    #[serde(default)]
-    public_url: Option<String>,
-    #[serde(default)]
-    public_key: Option<String>,
-    #[serde(default, rename = "_embedded")]
-    embedded: Option<RawDiskResourceChildren>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawDiskResourceChildren {
-    #[serde(default)]
-    limit: Option<u64>,
-    #[serde(default)]
-    offset: Option<u64>,
-    #[serde(default)]
-    total: Option<u64>,
-    #[serde(default)]
-    items: Vec<RawDiskResourceItem>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawDiskResourceItem {
-    name: String,
-    path: String,
-    #[serde(rename = "type")]
-    resource_type: String,
-    #[serde(default)]
-    mime_type: Option<String>,
-    #[serde(default)]
-    size: Option<u64>,
-    #[serde(default)]
-    created: Option<String>,
-    #[serde(default)]
-    modified: Option<String>,
-    #[serde(default)]
-    md5: Option<String>,
-    #[serde(default, rename = "revision")]
-    revision: Option<u64>,
-    #[serde(default)]
-    public_url: Option<String>,
-    #[serde(default)]
-    public_key: Option<String>,
-}
-
-impl RawPublicResource {
-    fn into_public_resource(self) -> PublicResource {
-        PublicResource {
-            name: self.name,
-            path: self.path,
-            resource_type: self.resource_type,
-            mime_type: self.mime_type,
-            size: self.size,
-            public_url: self.public_url,
-            public_key: self.public_key,
-            download_url: self.download_url,
-            created: self.created,
-            modified: self.modified,
-            md5: self.md5,
-            children: self.embedded.map(|embedded| PublicResourceChildren {
-                limit: embedded.limit.unwrap_or(0),
-                offset: embedded.offset.unwrap_or(0),
-                total: embedded.total.unwrap_or(embedded.items.len() as u64),
-                items: embedded
-                    .items
-                    .into_iter()
-                    .map(|item| PublicResourceItem {
-                        name: item.name,
-                        path: item.path,
-                        resource_type: item.resource_type,
-                        mime_type: item.mime_type,
-                        size: item.size,
-                        public_url: item.public_url,
-                        public_key: item.public_key,
-                    })
-                    .collect(),
-            }),
-        }
-    }
-}
-
-impl RawDiskInfo {
-    fn into_disk_info(self) -> DiskInfo {
-        DiskInfo {
-            total_space: self.total_space,
-            used_space: self.used_space,
-            trash_size: self.trash_size,
-            max_file_size: self.max_file_size,
-            paid_max_file_size: self.paid_max_file_size,
-            user: self.user.map(|user| DiskUser {
-                login: user.login,
-                display_name: user.display_name,
-                uid: user.uid,
-                country: user.country,
-            }),
-            is_paid: self.is_paid,
-        }
-    }
-}
-
-impl RawDiskResource {
-    fn into_disk_resource(self) -> DiskResource {
-        DiskResource {
-            name: self.name,
-            path: self.path,
-            resource_type: self.resource_type,
-            mime_type: self.mime_type,
-            size: self.size,
-            created: self.created,
-            modified: self.modified,
-            md5: self.md5,
-            revision: self.revision,
-            public_url: self.public_url,
-            public_key: self.public_key,
-            children: self.embedded.map(|embedded| DiskResourceChildren {
-                limit: embedded.limit.unwrap_or(0),
-                offset: embedded.offset.unwrap_or(0),
-                total: embedded.total.unwrap_or(embedded.items.len() as u64),
-                items: embedded
-                    .items
-                    .into_iter()
-                    .map(|item| DiskResourceItem {
-                        name: item.name,
-                        path: item.path,
-                        resource_type: item.resource_type,
-                        mime_type: item.mime_type,
-                        size: item.size,
-                        created: item.created,
-                        modified: item.modified,
-                        md5: item.md5,
-                        revision: item.revision,
-                        public_url: item.public_url,
-                        public_key: item.public_key,
-                    })
-                    .collect(),
-            }),
-        }
     }
 }
