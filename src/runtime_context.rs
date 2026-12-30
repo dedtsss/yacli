@@ -29,6 +29,12 @@ pub struct CalendarConnectionContext {
     pub caldav_base_url: String,
 }
 
+#[derive(Clone, Debug)]
+pub struct ContactsConnectionContext {
+    pub email: String,
+    pub carddav_base_url: String,
+}
+
 #[derive(Clone, Copy)]
 enum CredentialReference<'a> {
     Env(&'a str),
@@ -211,6 +217,32 @@ pub fn resolve_calendar_private_context(
     ))
 }
 
+pub fn resolve_contacts_private_context(
+    account_name: Option<&str>,
+) -> Result<(String, String, ContactsConnectionContext)> {
+    let account_store = AccountStore::load()?;
+    let name = account_store.resolved_account_name(account_name)?;
+    let account = account_store.get_account(&name)?;
+    if !account.contacts.enabled {
+        return Err(YacliError::UnsupportedOperation(format!(
+            "contacts are not enabled for account {name}"
+        )));
+    }
+    let app_password = resolve_app_password_secret(
+        &name,
+        "contacts",
+        account.contacts.credential_ref.as_deref(),
+    )?;
+    Ok((
+        name,
+        app_password,
+        ContactsConnectionContext {
+            email: account.email.clone(),
+            carddav_base_url: account.contacts.carddav_base_url.clone(),
+        },
+    ))
+}
+
 pub fn resolve_oauth_access_token(
     account_name: &str,
     reference: Option<&str>,
@@ -262,6 +294,20 @@ pub fn resolve_oauth_access_token(
             "unsupported credential_ref format: {reference}"
         ))),
     }
+}
+
+// Для нового экспорта срок получения секрета ограничен общим сроком операции.
+// Штатные вызовы сохраняют прежний срок и прежние правила разрешения ссылок.
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_export_disk_access_token(
+    account_name: &str,
+    reference: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    if let Some(CredentialReference::Vault(key)) = reference.and_then(parse_credential_ref) {
+        return vault_secret_with_timeout(key, timeout.min(std::time::Duration::from_secs(15)));
+    }
+    resolve_oauth_access_token(account_name, reference, OauthService::Disk)
 }
 
 pub fn resolve_app_password_secret(
@@ -323,6 +369,10 @@ fn parse_credential_ref(raw: &str) -> Option<CredentialReference<'_>> {
 }
 
 pub(crate) fn vault_secret(key: &str) -> Result<String> {
+    vault_secret_with_timeout(key, std::time::Duration::from_secs(15))
+}
+
+fn vault_secret_with_timeout(key: &str, timeout: std::time::Duration) -> Result<String> {
     if !crate::mcp::devcat::enabled() {
         return Err(YacliError::Auth(
             "vault reference requires DevCat mode".into(),
@@ -336,7 +386,7 @@ pub(crate) fn vault_secret(key: &str) -> Result<String> {
         return Err(YacliError::Config("invalid vault key name".into()));
     }
     let helper = vault_helper_path()?;
-    let output = read_vault_helper(&helper, key, std::time::Duration::from_secs(15))?;
+    let output = read_vault_helper(&helper, key, timeout)?;
     if !output.status.success() {
         return Err(YacliError::Auth(format!("vault key unavailable: {key}")));
     }

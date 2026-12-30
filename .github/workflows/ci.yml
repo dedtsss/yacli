@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: ["main"]
   pull_request:
@@ -21,6 +22,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --workspace
+      - name: Локальная проверка экспорта Диска в Linux
+        run: python3 tests/disk_export_local.py -v
       - name: Smoke stable product surface
         run: YACLI_EXPECT_SECRET_BACKEND=file sh ./scripts/smoke-product-surface.sh target/debug/yacli
       - name: Test
@@ -101,6 +104,13 @@ jobs:
           install_dir="$RUNNER_TEMP/bin"
           sh ./scripts/install.sh --base-url http://127.0.0.1:8877 --install-dir "$install_dir"
           "$install_dir/yacli" --format json guide --topic disk
+      - name: Upload isolated Linux x86_64 candidate binary
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        uses: actions/upload-artifact@v6
+        with:
+          name: yacli-linux-x86_64-candidate
+          path: target/x86_64-unknown-linux-gnu/release/yacli
+          if-no-files-found: error
       - name: Smoke Windows installer
         if: matrix.package_kind == 'windows'
         shell: pwsh
