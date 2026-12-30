@@ -50,6 +50,14 @@ def open_dir(parent, name):
     return os.open(name, DIR_FLAGS, dir_fd=parent)
 
 
+def mount_id(fd):
+    # Same-device bind mounts have a different Linux mount ID.
+    with open(f"/proc/self/fdinfo/{fd}", "r", encoding="ascii") as info:
+        values = [line.split()[1] for line in info if line.startswith("mnt_id:")]
+    require(len(values) == 1 and values[0].isdigit(), "SCOPE_MOUNT_ID_UNAVAILABLE")
+    return int(values[0])
+
+
 def exact_named(parent, name, fd):
     # Never follow a replacement symlink. Identity comparison is observation,
     # not authority to chmod/remove any object reached by a mutable pathname.
@@ -128,6 +136,8 @@ class ExportScope:
         self.fds = {}
         self.stage_name = None
         self.published = False
+        self.adopted = False
+        self.adoption_identity = None
         self.capture("parent", protected_chain(self.state.parent))
         try:
             self.capture("state", open_dir(self.fds["parent"], self.state.name))
@@ -159,7 +169,32 @@ class ExportScope:
                 (self.uid, self.gid, 0o700), "SCOPE_OWNERSHIP_CHANGED")
         os.fsync(fd)
 
+    def adopt(self, expected):
+        # This is read-only adoption of exactly two existing private directories.
+        # Neither creation nor privilege-bearing mutation is permitted here.
+        self.check_state()
+        require(set(expected) == {"state", "downloads", "export"}
+                and tuple(expected["state"]) == self.state_identity,
+                "ADOPTION_STATE_IDENTITY_CHANGED")
+        down = self.capture("downloads", open_dir(self.fds["state"], "downloads"))
+        self.capture("export", open_dir(down, "disk-export"))
+        self.adoption_identity = {name: tuple(value) for name, value in expected.items()}
+        self.adopted = True
+        self.published = True
+        self.verify()
+
+    def verify_adoption(self):
+        actual = {name: identity(os.fstat(self.fds[name]))
+                  for name in ("state", "downloads", "export")}
+        require(actual == self.adoption_identity, "ADOPTION_SCOPE_IDENTITY_CHANGED")
+        require(len({mount_id(self.fds[name]) for name in actual}) == 1
+                and len({value[0] for value in actual.values()}) == 1,
+                "ADOPTION_FOREIGN_MOUNT")
+        require(os.listdir(self.fds["downloads"]) == ["disk-export"]
+                and not os.listdir(self.fds["export"]), "ADOPTION_SCOPE_NOT_EMPTY")
+
     def prepare(self):
+        require(not self.adopted, "ADOPTION_MUTATION_REFUSED")
         self.check_state()
         parent = self.fds["parent"]
         name = ".yacli-export-" + secrets.token_hex(16)
@@ -196,6 +231,8 @@ class ExportScope:
             info = os.fstat(fd)
             require((info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) ==
                     (self.uid, self.gid, 0o700), "SCOPE_OWNERSHIP_CHANGED")
+        if self.adopted:
+            self.verify_adoption()
 
     def evidence(self):
         self.verify()
@@ -220,10 +257,18 @@ class ExportScope:
         fd = os.open("/proc/" + str(pid) + "/root",
                      os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         try:
-            for name in (*self.state.parts[1:], "downloads", "disk-export"):
+            path_parts = (*self.state.parts[1:], "downloads", "disk-export")
+            service_mounts = []
+            for index,name in enumerate(path_parts):
                 child = open_dir(fd, name)
                 os.close(fd)
                 fd = child
+                if self.adopted and index >= len(path_parts)-3:
+                    key = ("state","downloads","export")[index-(len(path_parts)-3)]
+                    require(identity(os.fstat(fd)) == self.adoption_identity[key],
+                            "ADOPTION_SERVICE_SCOPE_CHANGED")
+                    service_mounts.append(mount_id(fd))
+            require(not self.adopted or len(set(service_mounts)) == 1, "ADOPTION_SERVICE_FOREIGN_MOUNT")
             require(identity(os.fstat(fd)) == identity(os.fstat(self.fds["export"]))
                     and not os.fstatvfs(fd).f_flag & os.ST_RDONLY,
                     "SERVICE_SCOPE_MOUNT_CHANGED")

@@ -58,7 +58,7 @@
     "yacli.mail.send_published_link"
   ],
   "blocked_reasons": [
-    "Exact scoped V6.1 source commit not yet created",
+    "Exact scoped V6.2.2 source commit not yet created",
     "Linux artifact and independent verification pending"
   ],
   "live_baseline_catalog_observation_sha256": "cf8648b17500afd3e53381263b3a12763873c2dfffad84864ee48fea971d9324",
