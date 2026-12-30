@@ -41,7 +41,7 @@ jobs:
       - name: Linux release binary
         run: cargo build --locked --release --target x86_64-unknown-linux-gnu
       - name: Product surface smoke
-        run: YACLI_EXPECT_SECRET_BACKEND=file sh ./scripts/smoke-product-surface.sh target/x86_64-unknown-linux-gnu/release/yacli
+        run: YACLI_EXPECT_SECRET_BACKEND=keyring sh ./scripts/smoke-product-surface.sh target/x86_64-unknown-linux-gnu/release/yacli
       - name: Local synthetic disk export and catalog tests
         run: YACLI_TEST_BINARY=target/x86_64-unknown-linux-gnu/release/yacli python3 tests/disk_export_local.py -v
       - name: Offline Brain adapter tests
