@@ -1,0 +1,56 @@
+name: BrainVPS Linux candidate
+
+on:
+  push:
+    branches: ["candidate/yadisk-brain-v6"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-candidate:
+    if: github.ref == 'refs/heads/candidate/yadisk-brain-v6'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm exact source and base
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git merge-base --is-ancestor 84c3bbec03e8362d836e6e61e7eb62785cb55f8a HEAD
+          printf 'source_base=84c3bbec03e8362d836e6e61e7eb62785cb55f8a\n'
+          printf 'source_head=%s\n' "$GITHUB_SHA"
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libdbus-1-dev
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-unknown-linux-gnu
+      - name: Formatting
+        run: cargo fmt --all -- --check
+      - name: Locked regression tests
+        run: cargo test --locked --workspace
+      - name: Strict Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Linux release binary
+        run: cargo build --locked --release --target x86_64-unknown-linux-gnu
+      - name: Product surface smoke
+        run: YACLI_EXPECT_SECRET_BACKEND=file sh ./scripts/smoke-product-surface.sh target/x86_64-unknown-linux-gnu/release/yacli
+      - name: Local synthetic disk export and catalog tests
+        run: YACLI_TEST_BINARY=target/x86_64-unknown-linux-gnu/release/yacli python3 tests/disk_export_local.py -v
+      - name: Offline Brain adapter tests
+        run: python3 -m unittest discover -s ops/devcat-yandex/brain -p 'test_*.py' -v
+      - name: Binary checksum
+        run: sha256sum target/x86_64-unknown-linux-gnu/release/yacli
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yacli-brain-linux-x86_64-candidate
+          path: target/x86_64-unknown-linux-gnu/release/yacli
+          if-no-files-found: error
+          retention-days: 7

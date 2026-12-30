@@ -154,7 +154,11 @@ fn required_capabilities(name: &str) -> Option<&'static [&'static str]> {
         | "yacli.mail.attachment.read_pdf"
         | "yacli.mail.invite.inspect" => Some(&["mail.read"]),
         "yacli.mail.send" | "yacli.mail.send_published_link" => Some(&["mail.send"]),
-        "yacli.disk.info" | "yacli.disk.list" | "yacli.disk.read" => Some(&["disk.read"]),
+        "yacli.disk.info"
+        | "yacli.disk.list"
+        | "yacli.disk.read"
+        | "yacli.disk.download"
+        | "yacli.disk.download.status" => Some(&["disk.read"]),
         "yacli.disk.mkdir" | "yacli.disk.upload" => Some(&["disk.write"]),
         "yacli.disk.publish" | "yacli.disk.unpublish" => Some(&["disk.publish"]),
         "yacli.disk.upload_link" => Some(&["disk.write", "disk.publish"]),
@@ -164,6 +168,15 @@ fn required_capabilities(name: &str) -> Option<&'static [&'static str]> {
 }
 
 pub fn tool_allowed(name: &str) -> bool {
+    if name == "yacli.disk.download.status" && !enabled() {
+        return false;
+    }
+    if enabled()
+        && !cfg!(target_os = "linux")
+        && matches!(name, "yacli.disk.download" | "yacli.disk.download.status")
+    {
+        return false;
+    }
     if !enabled() {
         return true;
     }
@@ -230,6 +243,13 @@ pub fn check_tool(name: &str, arguments: &serde_json::Value) -> Result<()> {
                 check_disk_path(path)?;
             }
         }
+    }
+    if matches!(name, "yacli.disk.download" | "yacli.disk.download.status") {
+        let path = arguments
+            .get("output_path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| YacliError::Validation("Укажите путь экспорта Диска".into()))?;
+        check_local_download(path)?;
     }
     for field in ["source", "source_path"] {
         if let Some(path) = arguments.get(field).and_then(serde_json::Value::as_str) {
@@ -306,6 +326,7 @@ pub fn is_risky(name: &str) -> bool {
             | "yacli.disk.publish"
             | "yacli.disk.unpublish"
             | "yacli.disk.upload_link"
+            | "yacli.disk.download"
     )
 }
 
@@ -379,6 +400,62 @@ fn check_local_upload(path: &str) -> Result<()> {
     } else {
         Err(YacliError::Auth(
             "upload source is outside allowed roots".into(),
+        ))
+    }
+}
+
+fn check_local_download(path: &str) -> Result<()> {
+    let roots = std::env::var("YACLI_DEVCAT_DISK_EXPORT_ROOT")
+        .map_err(|_| YacliError::Auth("Не настроены разрешенные папки для скачивания".into()))?;
+    validate_local_download_path(path, &roots)
+}
+
+fn validate_local_download_path(path: &str, roots: &str) -> Result<()> {
+    let output = Path::new(path);
+    if output
+        .components()
+        .any(|part| part.as_os_str() == ".yacli-export-state")
+        || output
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| {
+                p.components()
+                    .any(|part| part.as_os_str() == ".yacli-export-state")
+            })
+    {
+        return Err(YacliError::Auth(
+            "Служебная папка экспорта недоступна".into(),
+        ));
+    }
+    let file_name = output
+        .file_name()
+        .ok_or_else(|| YacliError::Validation("Для сохранения скачивания укажите файл".into()))?;
+    if file_name.is_empty() || file_name == "." || file_name == ".." {
+        return Err(YacliError::Validation(
+            "Имя файла для скачивания недопустимо".into(),
+        ));
+    }
+    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    match std::fs::symlink_metadata(output) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(YacliError::Validation(
+                "Путь сохранения скачивания не должен быть символической ссылкой".into(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+    }
+    let root = Path::new(roots);
+    if root.is_absolute()
+        && root.file_name().is_some_and(|name| name == "disk-export")
+        && std::fs::canonicalize(root).is_ok_and(|root| canonical_parent.starts_with(root))
+    {
+        Ok(())
+    } else {
+        Err(YacliError::Auth(
+            "Папка сохранения находится вне разрешенных корневых папок".into(),
         ))
     }
 }

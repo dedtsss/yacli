@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "state": "NOT_BUILT_NOT_VERIFIED",
+  "source_head": null,
+  "source_base": "84c3bbec03e8362d836e6e61e7eb62785cb55f8a",
+  "ci_run_id": null,
+  "ci_artifact_id": null,
+  "archive_sha256": null,
+  "binary_sha256": null,
+  "verification_sha256": null,
+  "archive_member": "yacli",
+  "expected_previous_head": "84c3bbec03e8362d836e6e61e7eb62785cb55f8a",
+  "expected_previous_sha256": "03f1816dd8208fe3300f4a3f1291a2e86ecc1031821438a5e3eecfe31873b53b",
+  "target": "x86_64-unknown-linux-gnu",
+  "export_root": "/var/lib/yacli-devcat/downloads/disk-export",
+  "capabilities": [
+    "disk.read",
+    "disk.write",
+    "mail.read",
+    "mail.send"
+  ],
+  "baseline_catalog": [
+    "yacli.disk.info",
+    "yacli.disk.list",
+    "yacli.disk.mkdir",
+    "yacli.disk.read",
+    "yacli.disk.upload",
+    "yacli.mail.attachment.export",
+    "yacli.mail.attachment.read_pdf",
+    "yacli.mail.folders",
+    "yacli.mail.invite.inspect",
+    "yacli.mail.list",
+    "yacli.mail.read",
+    "yacli.mail.search",
+    "yacli.mail.send",
+    "yacli.mail.send_published_link"
+  ],
+  "approved_additions": [
+    "yacli.disk.download",
+    "yacli.disk.download.status"
+  ],
+  "candidate_catalog": [
+    "yacli.disk.download",
+    "yacli.disk.download.status",
+    "yacli.disk.info",
+    "yacli.disk.list",
+    "yacli.disk.mkdir",
+    "yacli.disk.read",
+    "yacli.disk.upload",
+    "yacli.mail.attachment.export",
+    "yacli.mail.attachment.read_pdf",
+    "yacli.mail.folders",
+    "yacli.mail.invite.inspect",
+    "yacli.mail.list",
+    "yacli.mail.read",
+    "yacli.mail.search",
+    "yacli.mail.send",
+    "yacli.mail.send_published_link"
+  ],
+  "blocked_reasons": [
+    "Exact scoped V6.1 source commit not yet created",
+    "Linux artifact and independent verification pending"
+  ],
+  "live_baseline_catalog_observation_sha256": "cf8648b17500afd3e53381263b3a12763873c2dfffad84864ee48fea971d9324",
+  "live_baseline_catalog_contract_sha256": "ba1b2a0d0a939a8a7b9b59903540f27f4037f086511e310305f6e0951294ea75"
+}

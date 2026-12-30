@@ -45,6 +45,8 @@ keyring = { version = "3.6.3", default-features = false, features = ["apple-nati
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+md-5 = "0.10"
+rustix = { version = "1.1", features = ["fs", "process"] }
 keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service"] }
 
 [target.'cfg(unix)'.dependencies]

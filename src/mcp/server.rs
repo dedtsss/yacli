@@ -276,6 +276,7 @@ struct DiskUnpublishToolRequest {
 }
 
 struct SessionState {
+    review_subject: String,
     initialized: bool,
     ui_enabled: bool,
     supports_resource_subscriptions: bool,
@@ -291,6 +292,7 @@ struct SessionState {
 impl SessionState {
     fn stdio() -> Self {
         Self {
+            review_subject: new_session_id(),
             initialized: false,
             ui_enabled: false,
             supports_resource_subscriptions: true,
@@ -306,6 +308,7 @@ impl SessionState {
 
     fn http() -> Self {
         Self {
+            review_subject: new_session_id(),
             initialized: false,
             ui_enabled: false,
             supports_resource_subscriptions: true,
@@ -650,15 +653,18 @@ async fn handle_http_post(
         let result = if devcat::enabled()
             && message.get("method").and_then(Value::as_str) == Some("tools/call")
         {
-            let initialized = {
+            let session_info = {
                 let sessions = state.sessions.lock().await;
                 sessions
                     .get(&session_id)
-                    .is_some_and(|s| s.state.initialized)
+                    .map(|s| (s.state.initialized, s.state.review_subject.clone()))
             };
             tokio::task::spawn_blocking(move || {
                 let mut snapshot = SessionState::http();
-                snapshot.initialized = initialized;
+                if let Some((initialized, subject)) = session_info {
+                    snapshot.initialized = initialized;
+                    snapshot.review_subject = subject;
+                }
                 execute_message(message, &mut snapshot, None)
             })
             .await
@@ -1169,7 +1175,7 @@ fn handle_request(
                         .to_string(),
                 ));
             }
-            call_tool(params, session.ui_enabled)
+            call_tool(params, session.ui_enabled, &session.review_subject)
         }
         "resources/list" => Ok(json!({ "resources": resource_definitions(session.ui_enabled) })),
         "resources/templates/list" => {
@@ -1796,6 +1802,16 @@ fn tool_definitions(ui_enabled: bool, roots_enabled: bool) -> Result<Vec<Value>>
             ui_enabled,
         ),
         tool(
+            "yacli.disk.download.status",
+            "Проверить состояние скачивания указанной версии файла без записи.",
+            json!({"type":"object","properties":{
+                "account":{"type":"string"}, "path":{"type":"string"}, "output_path":{"type":"string"},
+                "expected_revision":{"type":"integer","minimum":0},
+                "expected_size":{"type":"integer","minimum":0},
+                "expected_md5":{"type":"string","pattern":"^[0-9a-fA-F]{32}$"}
+            }, "required":["path","output_path","expected_revision","expected_size","expected_md5"],"additionalProperties":false}),
+            None, ui_enabled),
+        tool(
             "yacli.disk.publish",
             "Publish one private Yandex Disk resource and return its public URL.",
             json!({
@@ -1866,6 +1882,17 @@ fn tool(
                 json!({"type":"string", "description":"SHA-256 returned by the matching dry run"}),
             );
             properties.insert("dry_run".into(), json!({"type":"boolean"}));
+            if name == "yacli.disk.download" {
+                properties.insert("review_sha256".into(), json!({"type":"string","description":"Непрозрачное одноразовое подтверждение из предварительной проверки"}));
+                properties.insert("force".into(), json!({"type":"boolean","enum":[false]}));
+                for k in ["expected_revision", "expected_size"] {
+                    properties.insert(k.into(), json!({"type":"integer","minimum":0}));
+                }
+                properties.insert(
+                    "expected_md5".into(),
+                    json!({"type":"string","pattern":"^[0-9a-fA-F]{32}$"}),
+                );
+            }
         }
     }
     let mut object = Map::new();
@@ -1881,7 +1908,7 @@ fn tool(
             "annotations".into(),
             json!({
                 "readOnlyHint": read_only,
-            "destructiveHint": name == "yacli.disk.upload" || name == "yacli.disk.upload_link",
+                "destructiveHint": matches!(name, "yacli.disk.upload" | "yacli.disk.upload_link" | "yacli.disk.download"),
                 "idempotentHint": read_only,
             "openWorldHint": name.starts_with("yacli.mail.send")
             }),
@@ -1903,7 +1930,9 @@ fn tool(
     Value::Object(object)
 }
 
-fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
+fn call_tool(params: Value, ui_enabled: bool, subject: &str) -> Result<Value> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = subject;
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1920,6 +1949,63 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
         }
     }
     devcat::check_tool_access(name, &arguments)?;
+    #[cfg(target_os = "linux")]
+    if devcat::enabled() && matches!(name, "yacli.disk.download" | "yacli.disk.download.status") {
+        let mut validation = arguments.clone();
+        validation
+            .as_object_mut()
+            .ok_or_else(|| YacliError::Validation("Ожидался объект параметров экспорта".into()))?
+            .insert("dry_run".into(), Value::Bool(true));
+        devcat::check_tool(name, &validation)?;
+        let export =
+            crate::disk::bound_export::Export::prepare(&mut arguments, name.ends_with(".status"))?;
+        let structured = if name.ends_with(".status") {
+            export.status()?
+        } else {
+            if optional_bool(&arguments, "dry_run") != Some(true) {
+                eprintln!(
+                    "{}",
+                    json!({"event":"devcat_mcp_mutation","tool":name,
+                    "account":arguments.get("account").and_then(Value::as_str),
+                    "timestamp":chrono::Utc::now().to_rfc3339(),"result":"attempt"})
+                );
+            }
+            let (response, receipt) = export.run(&arguments, subject)?;
+            if let Some(download) = receipt {
+                let path = required_string(&arguments, "path")?;
+                record_activity_mcp(NewActivityEntry {
+                    source: "mcp".into(),
+                    operation: "disk.download".into(),
+                    account: required_string(&arguments, "account")?.into(),
+                    summary: mcp_transfer_activity_summary("Скачан файл с Диска", path, &download),
+                    replay_command: format!(
+                        "yacli disk download {} --output {}",
+                        shell_quote(path),
+                        shell_quote(&download.output_path)
+                    ),
+                    undo: None,
+                });
+                eprintln!(
+                    "{}",
+                    json!({"event":"devcat_mcp_mutation","tool":name,
+                    "account":arguments.get("account").and_then(Value::as_str),
+                    "timestamp":chrono::Utc::now().to_rfc3339(),"result":"success"})
+                );
+            }
+            response
+        };
+        return render_tool_result(name, ui_enabled, structured);
+    }
+    if !devcat::enabled()
+        && name == "yacli.disk.download"
+        && ["expected_revision", "expected_size", "expected_md5"]
+            .iter()
+            .any(|key| arguments.get(key).is_some())
+    {
+        return Err(YacliError::UnsupportedOperation(
+            "Проверка закреплённой версии доступна только в DevCat".into(),
+        ));
+    }
     let native_attachments = if name == "yacli.mail.send" {
         let files: Vec<NativeMailFile> = arguments
             .get("attachment_files")
@@ -2256,6 +2342,10 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
             );
         }
     }
+    render_tool_result(name, ui_enabled, structured)
+}
+
+fn render_tool_result(name: &str, ui_enabled: bool, structured: Value) -> Result<Value> {
     let text = serde_json::to_string_pretty(&structured)
         .map_err(|err| YacliError::Serialization(err.to_string()))?;
 

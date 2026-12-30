@@ -27,3 +27,15 @@ Build and test the next pinned fork commit, install a new release directory, sav
 ## Live canary boundary
 
 After OAuth consent and vault presence, use a dedicated test mailbox message and a dedicated file under the allowed Disk root to prove Mail search/read and Disk list/read. Only if mutation capabilities are intentionally enabled, create a new test object inside that root and use dry-run + review digest before publish/send/unpublish. Never mutate existing user data as a canary. If credentials are absent, report exactly the missing app registration/consent/vault-key gate and leave the service unexposed.
+
+## Узкий Linux-экспорт Диска поверх установленной версии BrainVPS
+
+Эта ревизия основана на фактической версии `84c3bbec03e8362d836e6e61e7eb62785cb55f8a`, а не на широком наборе функций PR #5. При прежних четырёх разрешениях `mail.read,mail.send,disk.read,disk.write` сохраняются все 14 инструментов, включая `yacli.mail.attachment.read_pdf`, `yacli.mail.invite.inspect` и прежний `output_name` для `yacli.mail.attachment.export`. Добавляются только `yacli.disk.download` и `yacli.disk.download.status` (DevCat/Linux). Остальные функции PR #5 требуют отдельного решения.
+
+Оператор выделяет отдельный существующий закрытый каталог `YACLI_DEVCAT_DISK_EXPORT_ROOT=/var/lib/yacli-devcat/downloads/disk-export` (0700, пользователь службы). Новый корень не пересекается с корнем вложений Mail или источниками загрузки. Старый `YACLI_DEVCAT_ATTACHMENT_ROOT` и правила экспорта Mail не меняются.
+
+Экспорт принимает абсолютный `output_path` внутри `disk-export`, `path`, account и необязательные expected_revision/expected_size/expected_md5. Вызывает dry_run, затем точные параметры и одноразовое review_sha256. Версия, размер, MD5, UID владельца и API origin закреплены за подтверждением; после потери ответа вызывается новый read-only статус с тремя expected-полями, а не повтор скачивания. При unknown необходима ручная сверка. Никаких внешних ссылок и токенов в ответе. Максимальный размер по умолчанию 8 ГиБ, квота отдельного корня 16 ГиБ, резерв 256 МиБ; срок вызова 7200 с, idle 60 с. Для тестов только loopback и явный `YACLI_DEVCAT_EXPORT_SYNTHETIC=1`; в боевой службе не устанавливать.
+
+Адрес API ограничен HTTPS 443 cloud-api.yandex.net/.ru; скачивание — HTTPS 443 downloader.disk.yandex.net/.ru и поддомены storage.yandex.net согласно [официальной документации](https://yandex.ru/support/yandex-360/business/admin/ru/network-settings). Сохранены проверки MD5/SHA-256, диапазона, атомарной публикации без перезаписи, квитанций и срока; обычные CLI/Mail методы не изменены.
+
+Проверки: `cargo test --locked --lib`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo build --locked && python3 tests/disk_export_local.py -v`; отдельно прежние тесты PDF/invite и тест точного состава каталога. Не применять без независимой проверки этой ревизии и артефакта Linux. Положительные тесты V5 не подменяют испытания узкой ревизии.

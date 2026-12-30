@@ -287,12 +287,17 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
     let temp = tempfile::tempdir().unwrap();
-    write_mock_disk_account(temp.path(), "https://cloud-api.yandex.net");
+    write_mock_disk_account(temp.path(), "http://127.0.0.1:1");
     let config = temp.path().join("accounts.toml");
-    let original = std::fs::read_to_string(&config).unwrap().replace(
-        "smtp_port = 465",
-        "smtp_port = 465\ncredential_ref = \"vault:TEST_MAIL\"",
-    );
+    let original = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("imap.yandex.com", "127.0.0.1")
+        .replace("smtp.yandex.com", "127.0.0.1")
+        .replace("https://caldav.yandex.ru", "http://127.0.0.1:1")
+        .replace(
+            "smtp_port = 465",
+            "smtp_port = 465\ncredential_ref = \"vault:TEST_MAIL\"",
+        );
     let second = original
         .replace("version = 1", "")
         .replace("accounts.mock", "accounts.second")
@@ -372,12 +377,12 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
         "slow/abandoned tool held the session registry"
     );
     let tools = catalog["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 14);
+    assert_eq!(tools.len(), if cfg!(target_os = "linux") { 16 } else { 14 });
     let tool_names: std::collections::BTreeSet<_> = tools
         .iter()
         .filter_map(|tool| tool["name"].as_str())
         .collect();
-    let expected_tool_names: std::collections::BTreeSet<_> = [
+    let mut expected_tool_names: std::collections::BTreeSet<_> = [
         "yacli.mail.folders",
         "yacli.mail.list",
         "yacli.mail.search",
@@ -395,6 +400,9 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
     ]
     .into_iter()
     .collect();
+    if cfg!(target_os = "linux") {
+        expected_tool_names.extend(["yacli.disk.download", "yacli.disk.download.status"]);
+    }
     assert_eq!(tool_names, expected_tool_names);
     let export = tools
         .iter()
@@ -418,7 +426,7 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
         let name = tool["name"].as_str().unwrap();
         assert_eq!(
             tool["annotations"]["destructiveHint"],
-            name == "yacli.disk.upload"
+            matches!(name, "yacli.disk.upload" | "yacli.disk.download")
         );
         assert_eq!(
             tool["annotations"]["openWorldHint"],
@@ -429,6 +437,7 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
             !matches!(
                 name,
                 "yacli.disk.upload"
+                    | "yacli.disk.download"
                     | "yacli.disk.mkdir"
                     | "yacli.mail.attachment.export"
                     | "yacli.mail.send"
