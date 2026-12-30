@@ -298,6 +298,7 @@ struct DiskUnpublishToolRequest {
 }
 
 struct SessionState {
+    review_subject: String,
     initialized: bool,
     ui_enabled: bool,
     supports_resource_subscriptions: bool,
@@ -313,6 +314,7 @@ struct SessionState {
 impl SessionState {
     fn stdio() -> Self {
         Self {
+            review_subject: new_session_id(),
             initialized: false,
             ui_enabled: false,
             supports_resource_subscriptions: true,
@@ -328,6 +330,7 @@ impl SessionState {
 
     fn http() -> Self {
         Self {
+            review_subject: new_session_id(),
             initialized: false,
             ui_enabled: false,
             supports_resource_subscriptions: true,
@@ -672,15 +675,18 @@ async fn handle_http_post(
         let result = if devcat::enabled()
             && message.get("method").and_then(Value::as_str) == Some("tools/call")
         {
-            let initialized = {
+            let session_info = {
                 let sessions = state.sessions.lock().await;
                 sessions
                     .get(&session_id)
-                    .is_some_and(|s| s.state.initialized)
+                    .map(|s| (s.state.initialized, s.state.review_subject.clone()))
             };
             tokio::task::spawn_blocking(move || {
                 let mut snapshot = SessionState::http();
-                snapshot.initialized = initialized;
+                if let Some((initialized, subject)) = session_info {
+                    snapshot.initialized = initialized;
+                    snapshot.review_subject = subject;
+                }
                 execute_message(message, &mut snapshot, None)
             })
             .await
@@ -1191,7 +1197,7 @@ fn handle_request(
                         .to_string(),
                 ));
             }
-            call_tool(params, session.ui_enabled)
+            call_tool(params, session.ui_enabled, &session.review_subject)
         }
         "resources/list" => Ok(json!({ "resources": resource_definitions(session.ui_enabled) })),
         "resources/templates/list" => {
@@ -2026,6 +2032,16 @@ fn tool_definitions(ui_enabled: bool, roots_enabled: bool) -> Result<Vec<Value>>
             ui_enabled,
         ),
         tool(
+            "yacli.disk.download.status",
+            "Проверить состояние скачивания указанной версии файла без записи.",
+            json!({"type":"object","properties":{
+                "account":{"type":"string"}, "path":{"type":"string"}, "output_path":{"type":"string"},
+                "expected_revision":{"type":"integer","minimum":0},
+                "expected_size":{"type":"integer","minimum":0},
+                "expected_md5":{"type":"string","pattern":"^[0-9a-fA-F]{32}$"}
+            }, "required":["path","output_path","expected_revision","expected_size","expected_md5"],"additionalProperties":false}),
+            None, ui_enabled),
+        tool(
             "yacli.disk.publish",
             "Publish one private Yandex Disk resource and return its public URL.",
             json!({
@@ -2096,6 +2112,16 @@ fn tool(
                 json!({"type":"string", "description":"SHA-256, возвращенный соответствующей предварительной проверкой"}),
             );
             properties.insert("dry_run".into(), json!({"type":"boolean"}));
+            if name == "yacli.disk.download" {
+                properties.insert("force".into(), json!({"type":"boolean","enum":[false]}));
+                for k in ["expected_revision", "expected_size"] {
+                    properties.insert(k.into(), json!({"type":"integer","minimum":0}));
+                }
+                properties.insert(
+                    "expected_md5".into(),
+                    json!({"type":"string","pattern":"^[0-9a-fA-F]{32}$"}),
+                );
+            }
         }
     }
     let mut object = Map::new();
@@ -2138,7 +2164,9 @@ fn tool(
     Value::Object(object)
 }
 
-fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
+fn call_tool(params: Value, ui_enabled: bool, subject: &str) -> Result<Value> {
+    #[cfg(not(target_os = "linux"))]
+    let _ = subject;
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -2155,6 +2183,29 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
         }
     }
     devcat::check_tool_access(name, &arguments)?;
+    let is_bound_export =
+        devcat::enabled() && matches!(name, "yacli.disk.download" | "yacli.disk.download.status");
+    #[cfg(not(target_os = "linux"))]
+    if is_bound_export {
+        return Err(YacliError::UnsupportedOperation(
+            "Защищённый экспорт DevCat требует Linux".into(),
+        ));
+    }
+    #[cfg(target_os = "linux")]
+    let bound_export = if is_bound_export {
+        let mut preview = arguments.clone();
+        preview
+            .as_object_mut()
+            .ok_or_else(|| YacliError::Validation("Ожидался объект параметров экспорта".into()))?
+            .insert("dry_run".into(), Value::Bool(true));
+        devcat::check_tool(name, &preview)?;
+        Some(crate::disk::bound_export::Export::prepare(
+            &mut arguments,
+            name.ends_with(".status"),
+        )?)
+    } else {
+        None
+    };
     let native_attachments = if matches!(
         name,
         "yacli.mail.send" | "yacli.mail.reply" | "yacli.mail.forward"
@@ -2258,7 +2309,9 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
             object.insert("account".into(), Value::String(account));
         }
     }
-    devcat::check_tool(name, &arguments)?;
+    if !is_bound_export {
+        devcat::check_tool(name, &arguments)?;
+    }
     if devcat::enabled()
         && devcat::is_risky(name)
         && optional_bool(&arguments, "dry_run") != Some(true)
@@ -2512,7 +2565,42 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
                 dry_run: optional_bool(&arguments, "dry_run").unwrap_or(false),
             },
         )?,
-        "yacli.disk.download" => disk_download(&arguments)?,
+        #[cfg(target_os = "linux")]
+        "yacli.disk.download.status" if bound_export.is_some() => {
+            bound_export.expect("проверено условием ветви").status()?
+        }
+        #[cfg(target_os = "linux")]
+        "yacli.disk.download" if bound_export.is_some() => {
+            let export = bound_export.expect("проверено условием ветви");
+            let (response, receipt) = export.run(&arguments, subject)?;
+            if let Some(download) = receipt {
+                let path = required_string(&arguments, "path")?;
+                record_activity_mcp(NewActivityEntry {
+                    source: "mcp".into(),
+                    operation: "disk.download".into(),
+                    account: required_string(&arguments, "account")?.into(),
+                    summary: mcp_transfer_activity_summary("Скачан файл с Диска", path, &download),
+                    replay_command: format!(
+                        "yacli disk download {} --output {}",
+                        shell_quote(path),
+                        shell_quote(&download.output_path)
+                    ),
+                    undo: None,
+                });
+            }
+            response
+        }
+        "yacli.disk.download" => {
+            if ["expected_revision", "expected_size", "expected_md5"]
+                .iter()
+                .any(|key| arguments.get(key).is_some())
+            {
+                return Err(YacliError::UnsupportedOperation(
+                    "Проверка закреплённой версии доступна только в DevCat".into(),
+                ));
+            }
+            disk_download(&arguments)?
+        }
         "yacli.disk.publish" => disk_publish(
             arguments.get("account").and_then(Value::as_str),
             DiskPublishToolRequest {
@@ -2536,9 +2624,11 @@ fn call_tool(params: Value, ui_enabled: bool) -> Result<Value> {
 
     if devcat::enabled() && devcat::is_risky(name) {
         if optional_bool(&arguments, "dry_run") == Some(true) {
-            let digest = devcat::review_hash(name, &arguments)?;
-            devcat::record_review(digest.clone());
-            structured["review_sha256"] = Value::String(digest);
+            if !is_bound_export {
+                let digest = devcat::review_hash(name, &arguments)?;
+                devcat::record_review(digest.clone());
+                structured["review_sha256"] = Value::String(digest);
+            }
         } else {
             eprintln!(
                 "{}",

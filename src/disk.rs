@@ -1,3 +1,6 @@
+#[cfg(target_os = "linux")]
+pub(crate) mod bound_export;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

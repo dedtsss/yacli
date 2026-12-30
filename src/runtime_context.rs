@@ -296,6 +296,20 @@ pub fn resolve_oauth_access_token(
     }
 }
 
+// Для нового экспорта срок получения секрета ограничен общим сроком операции.
+// Штатные вызовы сохраняют прежний срок и прежние правила разрешения ссылок.
+#[cfg(target_os = "linux")]
+pub(crate) fn resolve_export_disk_access_token(
+    account_name: &str,
+    reference: Option<&str>,
+    timeout: std::time::Duration,
+) -> Result<String> {
+    if let Some(CredentialReference::Vault(key)) = reference.and_then(parse_credential_ref) {
+        return vault_secret_with_timeout(key, timeout.min(std::time::Duration::from_secs(15)));
+    }
+    resolve_oauth_access_token(account_name, reference, OauthService::Disk)
+}
+
 pub fn resolve_app_password_secret(
     account_name: &str,
     service: &str,
@@ -355,6 +369,10 @@ fn parse_credential_ref(raw: &str) -> Option<CredentialReference<'_>> {
 }
 
 pub(crate) fn vault_secret(key: &str) -> Result<String> {
+    vault_secret_with_timeout(key, std::time::Duration::from_secs(15))
+}
+
+fn vault_secret_with_timeout(key: &str, timeout: std::time::Duration) -> Result<String> {
     if !crate::mcp::devcat::enabled() {
         return Err(YacliError::Auth(
             "vault reference requires DevCat mode".into(),
@@ -368,7 +386,7 @@ pub(crate) fn vault_secret(key: &str) -> Result<String> {
         return Err(YacliError::Config("invalid vault key name".into()));
     }
     let helper = vault_helper_path()?;
-    let output = read_vault_helper(&helper, key, std::time::Duration::from_secs(15))?;
+    let output = read_vault_helper(&helper, key, timeout)?;
     if !output.status.success() {
         return Err(YacliError::Auth(format!("vault key unavailable: {key}")));
     }

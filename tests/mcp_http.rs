@@ -287,12 +287,17 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
     use std::os::unix::fs::PermissionsExt;
     use std::time::Instant;
     let temp = tempfile::tempdir().unwrap();
-    write_mock_disk_account(temp.path(), "https://cloud-api.yandex.net");
+    write_mock_disk_account(temp.path(), "http://127.0.0.1:1");
     let config = temp.path().join("accounts.toml");
-    let original = std::fs::read_to_string(&config).unwrap().replace(
-        "smtp_port = 465",
-        "smtp_port = 465\ncredential_ref = \"vault:TEST_MAIL\"",
-    );
+    let original = std::fs::read_to_string(&config)
+        .unwrap()
+        .replace("imap.yandex.com", "127.0.0.1")
+        .replace("smtp.yandex.com", "127.0.0.1")
+        .replace("https://caldav.yandex.ru", "http://127.0.0.1:1")
+        .replace(
+            "smtp_port = 465",
+            "smtp_port = 465\ncredential_ref = \"vault:TEST_MAIL\"",
+        );
     let second = original
         .replace("version = 1", "")
         .replace("accounts.mock", "accounts.second")
@@ -372,7 +377,42 @@ fn devcat_slow_or_abandoned_tool_does_not_block_sessions_and_reviews_bind_accoun
         "slow/abandoned tool held the session registry"
     );
     let tools = catalog["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 26);
+    let actual: std::collections::BTreeSet<_> = tools
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let mut expected = std::collections::BTreeSet::from([
+        "yacli.mail.folders",
+        "yacli.mail.list",
+        "yacli.mail.search",
+        "yacli.mail.read",
+        "yacli.mail.checkpoint",
+        "yacli.mail.draft.list",
+        "yacli.mail.rules.list",
+        "yacli.mail.rules.audit",
+        "yacli.mail.rules.preview",
+        "yacli.mail.attachment.export",
+        "yacli.mail.eml.export",
+        "yacli.mail.send",
+        "yacli.mail.send_published_link",
+        "yacli.mail.reply",
+        "yacli.mail.forward",
+        "yacli.disk.info",
+        "yacli.disk.list",
+        "yacli.disk.read",
+        "yacli.disk.permissions",
+        "yacli.disk.trash.list",
+        "yacli.disk.mkdir",
+        "yacli.disk.upload",
+        "yacli.disk.copy",
+        "yacli.disk.move",
+        "yacli.disk.trash.restore",
+    ]);
+    if cfg!(target_os = "linux") {
+        expected.extend(["yacli.disk.download", "yacli.disk.download.status"]);
+    }
+    assert_eq!(actual, expected);
+    assert_eq!(tools.len(), actual.len());
     assert!(
         tools
             .iter()

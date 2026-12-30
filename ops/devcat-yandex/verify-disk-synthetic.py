@@ -171,7 +171,7 @@ def main():
         upload_file.write_bytes(large)
         reviewed("disk.upload", {"source": str(upload_file), "path": f"{root}/large.bin"})
         case("disk.upload.large", bytes=len(large), sha256=expected_sha)
-        fd, path = tempfile.mkstemp(prefix=marker + "-download-", suffix=".bin", dir=download_root)
+        fd, path = tempfile.mkstemp(prefix=marker + "-download-", suffix=".bin", dir=download_root / "disk-export")
         os.close(fd)
         Path(path).unlink()
         download_file = Path(path)

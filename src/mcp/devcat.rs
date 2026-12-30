@@ -190,6 +190,7 @@ fn required_capabilities(name: &str) -> Option<&'static [&'static str]> {
         | "yacli.disk.read"
         | "yacli.disk.permissions"
         | "yacli.disk.download"
+        | "yacli.disk.download.status"
         | "yacli.disk.trash.list" => Some(&["disk.read"]),
         "yacli.disk.mkdir"
         | "yacli.disk.upload"
@@ -205,6 +206,15 @@ fn required_capabilities(name: &str) -> Option<&'static [&'static str]> {
 }
 
 pub fn tool_allowed(name: &str) -> bool {
+    if name == "yacli.disk.download.status" && !enabled() {
+        return false;
+    }
+    if enabled()
+        && !cfg!(target_os = "linux")
+        && matches!(name, "yacli.disk.download" | "yacli.disk.download.status")
+    {
+        return false;
+    }
     if !enabled() {
         return true;
     }
@@ -299,12 +309,45 @@ pub fn check_tool(name: &str, arguments: &serde_json::Value) -> Result<()> {
     }
     if matches!(
         name,
-        "yacli.disk.download" | "yacli.mail.attachment.export" | "yacli.mail.eml.export"
+        "yacli.disk.download"
+            | "yacli.disk.download.status"
+            | "yacli.mail.attachment.export"
+            | "yacli.mail.eml.export"
     ) && let Some(path) = arguments
         .get("output_path")
         .and_then(serde_json::Value::as_str)
     {
         check_local_download(path)?;
+        if matches!(
+            name,
+            "yacli.mail.attachment.export" | "yacli.mail.eml.export"
+        ) {
+            let path = Path::new(path);
+            let name = path
+                .file_name()
+                .ok_or_else(|| YacliError::Validation("Укажите файл".into()))?;
+            let parent = path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .canonicalize()?;
+            let target = parent.join(name);
+            let roots = std::env::var("YACLI_DEVCAT_DOWNLOAD_ROOTS")
+                .map_err(|_| YacliError::Auth("Не настроены разрешённые папки".into()))?;
+            if roots
+                .split(',')
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .any(|root| {
+                    Path::new(root)
+                        .canonicalize()
+                        .is_ok_and(|r| target.starts_with(r.join("disk-export")))
+                })
+            {
+                return Err(YacliError::Auth(
+                    "Папка экспорта Диска зарезервирована".into(),
+                ));
+            }
+        }
     }
     for field in ["source", "source_path"] {
         if let Some(path) = arguments.get(field).and_then(serde_json::Value::as_str) {
@@ -488,6 +531,21 @@ fn check_local_download(path: &str) -> Result<()> {
 
 fn validate_local_download_path(path: &str, roots: &str) -> Result<()> {
     let output = Path::new(path);
+    if output
+        .components()
+        .any(|part| part.as_os_str() == ".yacli-export-state")
+        || output
+            .parent()
+            .and_then(|p| p.canonicalize().ok())
+            .is_some_and(|p| {
+                p.components()
+                    .any(|part| part.as_os_str() == ".yacli-export-state")
+            })
+    {
+        return Err(YacliError::Auth(
+            "Служебная папка экспорта недоступна".into(),
+        ));
+    }
     let file_name = output
         .file_name()
         .ok_or_else(|| YacliError::Validation("Для сохранения скачивания укажите файл".into()))?;

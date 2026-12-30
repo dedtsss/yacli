@@ -22,6 +22,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --workspace
+      - name: Локальная проверка экспорта Диска в Linux
+        run: python3 tests/disk_export_local.py -v
       - name: Smoke stable product surface
         run: YACLI_EXPECT_SECRET_BACKEND=file sh ./scripts/smoke-product-surface.sh target/debug/yacli
       - name: Test

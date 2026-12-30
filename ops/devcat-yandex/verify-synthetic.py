@@ -447,7 +447,7 @@ def main():
         upload_path.write_bytes(data)
         large_path = f"{disk_root}/{large_name}"
         mcp.reviewed("disk.upload", {"account": ACCOUNT, "source": str(upload_path), "path": large_path})
-        fd, filename = tempfile.mkstemp(prefix=marker + "-download-", suffix=".bin", dir=download_root)
+        fd, filename = tempfile.mkstemp(prefix=marker + "-download-", suffix=".bin", dir=download_root / "disk-export")
         os.close(fd)
         Path(filename).unlink()
         download_path = Path(filename)
